@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no" />
+  <meta name="theme-color" content="#03191c" />
+  <title>Wild Eye</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.11.3/p5.min.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #020c0e; touch-action: none; }
+    body { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+    #camera {
+      position: fixed; inset: -2%; width: 104%; height: 104%; object-fit: cover;
+      opacity: 0; filter: saturate(.78) contrast(1.08) brightness(.75) hue-rotate(4deg);
+      transition: opacity 1s ease; transform: scaleX(-1); background: #020c0e;
+    }
+    #camera.live { opacity: 1; }
+    #canvas-wrap { position: fixed; inset: 0; }
+    canvas { display: block; }
+    #camera-button {
+      position: fixed; z-index: 4; left: 50%; bottom: max(24px, calc(env(safe-area-inset-bottom) + 16px));
+      transform: translateX(-50%); border: 1px solid rgba(84,255,245,.58);
+      color: #b9fffa; background: rgba(1,20,24,.62); backdrop-filter: blur(12px);
+      border-radius: 999px; padding: 12px 18px; font: 600 11px/1 ui-monospace, monospace;
+      letter-spacing: .18em; text-transform: uppercase; box-shadow: 0 0 28px rgba(0,239,231,.14);
+    }
+    #camera-button:active { transform: translateX(-50%) scale(.96); }
+    #camera-button.hidden { opacity: 0; pointer-events: none; transition: opacity .45s; }
+    #hint {
+      position: fixed; z-index: 3; left: 50%; bottom: max(82px, calc(env(safe-area-inset-bottom) + 74px));
+      transform: translateX(-50%); white-space: nowrap; color: rgba(165,255,249,.55);
+      font: 500 9px/1 ui-monospace, monospace; letter-spacing: .24em; text-transform: uppercase;
+      transition: opacity 1s ease;
+    }
+    #hint.fade { opacity: 0; }
+  </style>
+</head>
+<body>
+  <video id="camera" autoplay muted playsinline></video>
+  <div id="canvas-wrap"></div>
+  <div id="hint">tap to examine</div>
+  <button id="camera-button" type="button">use camera</button>
+
+<script>
+p5.disableFriendlyErrors = true;
+
+const CONFIG = {
+  seed: 7134,
+  fps: 60,
+  cyan: [176, 92, 100],
+  aqua: [166, 62, 92],
+  mint: [148, 58, 100],
+  warning: [342, 88, 100]
+};
+
+let scan = { x: 0, y: 0, tx: 0, ty: 0, born: -9999, label: 'OBSERVATION MODE', code: 'RZ-7134' };
+let motes = [], circuits = [], trees = [], cameraLive = false, boot = 0;
+let videoEl, hintEl, cameraButton;
+let lastTap = 0;
+
+function setup() {
+  const c = createCanvas(windowWidth, windowHeight);
+  c.parent('canvas-wrap');
+  pixelDensity(1);
+  frameRate(CONFIG.fps);
+  colorMode(HSB, 360, 100, 100, 100);
+  randomSeed(CONFIG.seed);
+  noiseSeed(CONFIG.seed);
+  strokeCap(SQUARE);
+  textFont('monospace');
+  videoEl = document.getElementById('camera');
+  hintEl = document.getElementById('hint');
+  cameraButton = document.getElementById('camera-button');
+  cameraButton.addEventListener('click', enableCamera);
+  scan.x = scan.tx = width * .5;
+  scan.y = scan.ty = height * .48;
+  rebuildScene();
+  setTimeout(() => hintEl.classList.add('fade'), 5000);
+}
+
+function rebuildScene() {
+  motes = Array.from({length: Math.min(120, floor(width * height / 8500))}, () => ({
+    x: random(width), y: random(height), z: random(.2, 1), phase: random(TWO_PI)
+  }));
+  trees = Array.from({length: max(22, floor(width / 13))}, (_, i) => ({
+    x: i * width / max(21, floor(width / 13)) + random(-16, 16),
+    w: random(5, 18), h: random(.28, .86) * height, lean: random(-.05, .05), d: random(.2, 1)
+  }));
+  circuits = [];
+  for (let side of [-1, 1]) {
+    for (let i = 0; i < 8; i++) circuits.push({ side, y: random(.06, .94), len: random(.09, .29), kink: random(.018, .06), phase: random(TWO_PI) });
+  }
+}
+
+function draw() {
+  const t = millis() * .001;
+  boot = min(1, boot + .022);
+  clear();
+  if (!cameraLive) drawWildBackground(t);
+  drawOpticTint(t);
+  drawCircuitFrame(t);
+  drawHexField(t);
+  drawOrb(t);
+  drawMainReticle(t);
+  drawData(t);
+  drawScan(t);
+  drawVignette(t);
+  drawNoise(t);
+}
+
+function drawWildBackground(t) {
+  // Misty moonlit forest: a painterly fallback before the live lens is enabled.
+  noStroke();
+  for (let y = 0; y < height; y += 3) {
+    const n = noise(y * .005, t * .018);
+    const h = lerp(202, 174, y / height) + n * 8;
+    const s = lerp(38, 72, y / height);
+    const b = lerp(20, 7, y / height) + n * 3;
+    fill(h, s, b, 100);
+    rect(0, y, width, 4);
+  }
+
+  // A diffuse clearing behind the point of attention.
+  for (let r = max(width, height) * .9; r > 4; r -= 13) {
+    const a = map(r, max(width, height) * .9, 4, 0, 1.5);
+    fill(168, 42, 34, a);
+    ellipse(width * .54, height * .36, r * 1.25, r);
+  }
+
+  push();
+  blendMode(MULTIPLY);
+  for (const tr of trees) {
+    const sway = sin(t * .16 + tr.x * .017) * tr.lean * width;
+    const base = height * 1.04;
+    const top = base - tr.h;
+    stroke(188, 48, 3 + tr.d * 5, 42 + tr.d * 44);
+    strokeWeight(tr.w * (.55 + tr.d));
+    line(tr.x, base, tr.x + sway, top);
+    strokeWeight(max(1, tr.w * .18));
+    for (let k = 0; k < 5; k++) {
+      const yy = lerp(base, top, .35 + k * .11);
+      const dir = k % 2 ? 1 : -1;
+      line(tr.x + sway * (.35 + k * .11), yy, tr.x + sway * .6 + dir * tr.h * .10, yy - tr.h * .08);
+    }
+  }
+  pop();
+
+  // Ground brush and floating spores.
+  noStroke();
+  for (let x = 0; x < width; x += 6) {
+    const nh = noise(x * .014, 9.3) * height * .18;
+    fill(164 + noise(x*.03)*18, 78, 7 + noise(x*.02)*8, 88);
+    triangle(x, height, x + 2, height - nh, x + 7, height);
+  }
+  blendMode(ADD);
+  for (const m of motes) {
+    const yy = (m.y - t * (3 + 10*m.z) + height) % height;
+    const xx = m.x + sin(t*.42 + m.phase) * 18 * m.z;
+    const a = 5 + 17 * (sin(t*.8 + m.phase)*.5+.5) * m.z;
+    fill(170, 70, 92, a);
+    circle(xx, yy, 1 + 2.3*m.z);
+  }
+  blendMode(BLEND);
+}
+
+function drawOpticTint(t) {
+  noStroke();
+  fill(174, 70, 12, cameraLive ? 10 : 7);
+  rect(0, 0, width, height);
+  blendMode(SCREEN);
+  fill(177, 84, 18, 3.2 + sin(t * .33) * 1.1);
+  ellipse(width*.5, height*.5, width*.94, height*.88);
+  blendMode(BLEND);
+}
+
+function cyan(alpha=100, bright=100) { stroke(CONFIG.cyan[0], CONFIG.cyan[1], bright, alpha); }
+function aquaFill(alpha=100, bright=100) { fill(CONFIG.aqua[0], CONFIG.aqua[1], bright, alpha); }
+
+function drawCircuitFrame(t) {
+  noFill();
+  strokeWeight(max(.7, min(width, height) / 760));
+  const pad = max(10, min(width, height) * .025);
+
+  // Fixed mechanical eye housing.
+  cyan(70);
+  beginShape();
+  vertex(pad, height*.18); vertex(pad, height*.075); vertex(width*.12, height*.075);
+  vertex(width*.145, pad); vertex(width*.35, pad); vertex(width*.37, pad*2);
+  endShape();
+  beginShape();
+  vertex(width-pad, height*.18); vertex(width-pad, height*.075); vertex(width*.88, height*.075);
+  vertex(width*.855, pad); vertex(width*.65, pad); vertex(width*.63, pad*2);
+  endShape();
+  beginShape();
+  vertex(pad, height*.78); vertex(pad, height*.92); vertex(width*.12, height*.92);
+  vertex(width*.15, height-pad); vertex(width*.35, height-pad); vertex(width*.37, height-pad*2);
+  endShape();
+  beginShape();
+  vertex(width-pad, height*.78); vertex(width-pad, height*.92); vertex(width*.88, height*.92);
+  vertex(width*.85, height-pad); vertex(width*.65, height-pad); vertex(width*.63, height-pad*2);
+  endShape();
+
+  // Layered edge circuits.
+  for (const c of circuits) {
+    const sideX = c.side < 0 ? 0 : width;
+    const inward = c.side < 0 ? 1 : -1;
+    const y = c.y * height;
+    const len = c.len * width;
+    const pulse = (sin(t*.7 + c.phase)+1)*.5;
+    stroke(CONFIG.cyan[0], CONFIG.cyan[1], 80 + pulse*20, 18 + pulse*38);
+    beginShape();
+    vertex(sideX, y);
+    vertex(sideX + inward*len*.22, y);
+    vertex(sideX + inward*len*.38, y + c.kink*height);
+    vertex(sideX + inward*len, y + c.kink*height);
+    endShape();
+    if (pulse > .92) {
+      noStroke(); fill(CONFIG.cyan[0], 80, 100, 85);
+      circle(sideX + inward*len, y + c.kink*height, 3.2);
+    }
+  }
+
+  // Top and bottom center registration marks.
+  cyan(44); strokeWeight(1);
+  for (let i = -3; i <= 3; i++) {
+    const x = width*.5 + i * min(23, width*.052);
+    line(x, pad, x + (i<0?6:-6), pad+9);
+    line(x, height-pad, x + (i<0?6:-6), height-pad-9);
+  }
+  cyan(82); strokeWeight(2);
+  line(width*.46, pad, width*.54, pad);
+  line(width*.46, height-pad, width*.54, height-pad);
+}
+
+function drawHexField(t) {
+  const size = max(9, min(17, width*.034));
+  const originX = -size*.4;
+  const originY = height*.27;
+  noFill(); strokeWeight(.7);
+  for (let row = 0; row < 16; row++) {
+    for (let col = 0; col < 5; col++) {
+      const x = originX + col * size * 1.52 + (row%2)*size*.76;
+      const y = originY + row * size * .88;
+      const distToBand = abs(y - height*.52);
+      const a = 8 + 30 * noise(col*.7, row*.6, t*.16);
+      stroke(CONFIG.cyan[0], 65, 96, a);
+      hex(x, y, size*.52);
+      if (noise(col*2.2,row*.8,t*.25) > .72 && col < 3) {
+        noStroke(); fill(CONFIG.cyan[0], 76, 96, 12 + a*.45);
+        hex(x, y, size*.43, true);
+      }
+    }
+  }
+  // Curved instrument bracket.
+  noFill(); cyan(45); strokeWeight(1.1);
+  arc(width*.04, height*.52, width*.27, height*.59, -HALF_PI, HALF_PI);
+  arc(width*.04, height*.52, width*.22, height*.51, -HALF_PI, HALF_PI);
+}
+
+function hex(x,y,r,filled=false) {
+  beginShape();
+  for (let a=0;a<TWO_PI;a+=PI/3) vertex(x+cos(a)*r,y+sin(a)*r);
+  endShape(CLOSE);
+}
+
+function drawOrb(t) {
+  const r = min(width, height) * .075;
+  const x = max(r + 10, width*.105), y = max(r + 12, height*.11);
+  push(); translate(x,y); rotate(-.18);
+  noFill(); cyan(60); strokeWeight(.8);
+  circle(0,0,r*2);
+  circle(0,0,r*1.78);
+  for (let i=1;i<5;i++) ellipse(0,0,r*2*cos(i*PI/10),r*2);
+  rotate(t*.28);
+  for (let i=0;i<6;i++) { rotate(PI/3); ellipse(0,0,r*2,r*.52); }
+  strokeWeight(2.2); cyan(88); arc(0,0,r*2.15,r*2.15,t*.8,t*.8+PI*.48);
+  noStroke(); fill(CONFIG.mint[0],80,100,88); circle(r*.95*cos(t*.8),r*.95*sin(t*.8),4);
+  pop();
+  tinyText('BIOSPHERE', x+r*1.12, y-r*.18, 7, 38);
+  tinyText('U-DYN 7134', x+r*1.12, y+r*.06, 7, 52);
+}
+
+function drawMainReticle(t) {
+  const cx = width*.5, cy = height*.49;
+  const rr = min(width*.72, height*.48);
+  noFill();
+  stroke(180, 25, 100, 24); strokeWeight(.65);
+  circle(cx,cy,rr);
+  circle(cx,cy,rr*.82);
+  for (let i=0;i<88;i++) {
+    const a = i/TWO_PI + t*.005;
+    const ang = i/88*TWO_PI;
+    const major = i%11===0;
+    const r1 = rr*.5 + (major ? -11 : -5);
+    const r2 = rr*.5 + (major ? 4 : 0);
+    stroke(180, 20, 100, major?52:27);
+    strokeWeight(major?1.2:.65);
+    line(cx+cos(ang)*r1,cy+sin(ang)*r1,cx+cos(ang)*r2,cy+sin(ang)*r2);
+  }
+  cyan(40); strokeWeight(1);
+  arc(cx,cy,rr*.91,rr*.91,-PI*.35,PI*.05);
+  arc(cx,cy,rr*.91,rr*.91,PI*.65,PI*1.05);
+}
+
+function drawData(t) {
+  const pad = max(14, width*.038);
+  tinyText('ROZZUM // OPTICAL ARRAY', pad, height*.19, clamp(width*.024,7,11), 62);
+  tinyText('UNIT 7134', pad, height*.19+15, clamp(width*.021,6,9), 36);
+
+  // Right arc / charge rail.
+  noFill(); cyan(35); strokeWeight(1);
+  arc(width*.98,height*.48,width*.21,height*.50,HALF_PI,PI+HALF_PI);
+  for (let i=0;i<18;i++) {
+    const y=height*.32+i*height*.017;
+    const on=(i+floor(t*3))%18<12;
+    stroke(CONFIG.cyan[0],86,100,on?55:12);
+    line(width*.965,y,width*.985,y);
+  }
+
+  // Bottom telemetry.
+  const baseY = height - max(25, height*.045);
+  tinyText('LENS  09.7', width*.18, baseY, clamp(width*.019,6,9), 28);
+  tinyText('SPECTRA  176', width*.45, baseY, clamp(width*.019,6,9), 36);
+  tinyText('LIFE  SEEK', width*.73, baseY, clamp(width*.019,6,9), 42);
+
+  // Robot-like moving glyph strings.
+  textAlign(LEFT,CENTER); textSize(clamp(width*.017,6,9)); noStroke();
+  fill(CONFIG.cyan[0],78,100,28);
+  const glyph = '⌬ ᚫ ⟡ ᚷ ⋈ ᛝ ⌖ ᛟ';
+  text(glyph, width*.22 + sin(t*.18)*9, height*.91);
+  text(glyph.split('').reverse().join(''), width*.56 - sin(t*.16)*7, height*.095);
+}
+
+function tinyText(s,x,y,size,alpha=60) {
+  push(); noStroke(); fill(CONFIG.cyan[0],70,100,alpha); textAlign(LEFT,CENTER);
+  textSize(size); textStyle(NORMAL); text(s,x,y); pop();
+}
+function clamp(v,a,b){return max(a,min(b,v));}
+
+function drawScan(t) {
+  scan.x = lerp(scan.x, scan.tx, .12);
+  scan.y = lerp(scan.y, scan.ty, .12);
+  const age = millis() - scan.born;
+  const active = age < 2600;
+  const pulse = active ? constrain(age/900,0,1) : 0;
+  const base = min(width,height)*.082;
+  push(); translate(scan.x,scan.y);
+  noFill();
+  const glow = active ? 90 : 42;
+  cyan(glow); strokeWeight(active?1.6:1);
+  arc(0,0,base*2,base*2,-PI*.12,PI*.38);
+  arc(0,0,base*2,base*2,PI*.88,PI*1.38);
+  line(-base*1.24,0,-base*.72,0); line(base*.72,0,base*1.24,0);
+  line(0,-base*1.24,0,-base*.72); line(0,base*.72,0,base*1.24);
+  circle(0,0,4);
+  if (active) {
+    for(let i=0;i<3;i++) {
+      const rr = base*2*(.45 + ((age*.001+i*.33)%1));
+      stroke(CONFIG.mint[0],78,100,42*(1-rr/(base*2)));
+      circle(0,0,rr);
+    }
+    const sweep = (age*.003)%TWO_PI;
+    stroke(CONFIG.mint[0],82,100,75); line(0,0,cos(sweep)*base,sin(sweep)*base);
+  }
+  pop();
+
+  if(active) {
+    const labelY = min(height-80, scan.y+base*1.55);
+    const label = age<560 ? 'ACQUIRING…' : age<1350 ? 'ANALYZING LIFEFORM' : scan.label;
+    const tw = max(126,textWidth(label)+34);
+    noStroke(); fill(179,70,5,54); rect(scan.x-tw/2,labelY-15,tw,30,16);
+    noFill(); stroke(CONFIG.mint[0],80,100,65); strokeWeight(1); rect(scan.x-tw/2,labelY-15,tw,30,16);
+    noStroke(); fill(CONFIG.mint[0],65,100,94); textAlign(CENTER,CENTER); textSize(clamp(width*.028,10,14)); text(label,scan.x,labelY+1);
+    drawProgress(scan.x-tw*.38,labelY+23,tw*.76,age);
+  }
+}
+
+function drawProgress(x,y,w,age){
+  const progress=constrain(age/1500,0,1); const cells=16;
+  noStroke();
+  for(let i=0;i<cells;i++){
+    fill(CONFIG.cyan[0],80,100,i/cells<progress?74:13);
+    rect(x+i*w/cells,y,w/cells-2,3);
+  }
+}
+
+function drawVignette(t) {
+  noFill();
+  for(let i=0;i<18;i++){
+    stroke(186,85,2,2+i*.75); strokeWeight(16);
+    rect(-i*5,-i*5,width+i*10,height+i*10,min(width,height)*.12);
+  }
+  // Subtle curved lens hood top and bottom.
+  noStroke(); fill(188,70,2,34);
+  arc(width*.5,-height*.22,width*1.25,height*.53,0,PI,CHORD);
+  arc(width*.5,height*1.22,width*1.25,height*.53,PI,TWO_PI,CHORD);
+}
+
+function drawNoise(t) {
+  // Sparse deterministic scan noise; intentionally light for mobile performance.
+  strokeWeight(.55);
+  for(let i=0;i<34;i++){
+    const y=(i*47 + frameCount*1.7)%height;
+    stroke(175,35,100,2.5 + (i%5===0?3:0));
+    line(0,y,width,y);
+  }
+  if(frameCount%90<3){
+    noStroke(); fill(176,55,100,4); rect(0,(frameCount*17)%height,width,2);
+  }
+}
+
+function chooseLabel(x,y){
+  const labels=['LIFEFORM LOCATED','PATTERN RECOGNIZED','BIOSIGNATURE FOUND','SUBJECT OBSERVED'];
+  return labels[floor(noise(x*.01,y*.01,millis()*.0001)*labels.length)%labels.length];
+}
+
+function activateScan(x,y){
+  scan.tx=x; scan.ty=y; scan.born=millis(); scan.label=chooseLabel(x,y);
+  hintEl.classList.add('fade');
+  if(navigator.vibrate) navigator.vibrate(18);
+}
+
+function mousePressed(){
+  if (mouseY > height-95 && !cameraLive) return;
+  const now=millis();
+  if(now-lastTap<330){
+    if(!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(()=>{});
+  } else activateScan(mouseX,mouseY);
+  lastTap=now;
+}
+function touchStarted(){ return false; }
+function touchEnded(){
+  if(touches.length===0 && mouseY < height-95) activateScan(mouseX,mouseY);
+  return false;
+}
+
+async function enableCamera(ev){
+  ev.stopPropagation();
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280}},audio:false});
+    videoEl.srcObject=stream;
+    await videoEl.play();
+    cameraLive=true;
+    videoEl.style.transform='none';
+    videoEl.classList.add('live');
+    cameraButton.classList.add('hidden');
+    activateScan(width*.5,height*.48);
+  }catch(err){
+    cameraButton.textContent='camera unavailable';
+    setTimeout(()=>cameraButton.textContent='use camera',1800);
+  }
+}
+
+function windowResized(){
+  resizeCanvas(windowWidth,windowHeight);
+  scan.x=scan.tx=width*.5; scan.y=scan.ty=height*.48;
+  rebuildScene();
+}
+</script>
+</body>
+</html>
